@@ -1,0 +1,38 @@
+# Sensitive files
+secrets.properties
+*.jks
+client_secrets.json
+*.keystore
+.htpasswd
+# OS generated files
+.DS_Store
+Thumbs.db
+# Build files and directories
+build/
+!build.gradle
+.gradle/
+# IDE and editor folders
+.vscode/
+.idea/
+# Logs
+*.log
+# Temporary files
+*.tmp
+# Gradle Wrapper files (optional)
+gradle/wrapper/gradle-wrapper.jar
+# User-specific files
+*.iml
+*.ipr
+*.iws
+# Compiled class files
+*.class
+# Generated sources
+/generated-sources/
+# Dependency directory
+libs/
+# Maven and Ivy
+*.mvn/
+# Gradle cache
+.gradle/
+# MacOS & Linux files
+*~
