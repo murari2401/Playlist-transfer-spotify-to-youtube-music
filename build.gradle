@@ -22,6 +22,7 @@ dependencies {
     implementation 'com.google.http-client:google-http-client-gson:1.40.1'
     implementation 'com.google.apis:google-api-services-youtube:v3-rev20210915-1.32.1'
     implementation 'org.slf4j:slf4j-simple:2.0.9'
+    implementation 'com.google.code.gson:gson:2.10.1'
 
     testImplementation platform('org.junit:junit-bom:5.10.0')
     testImplementation 'org.junit.jupiter:junit-jupiter'

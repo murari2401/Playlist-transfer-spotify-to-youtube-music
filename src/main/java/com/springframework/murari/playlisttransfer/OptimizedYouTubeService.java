@@ -9,6 +9,8 @@ import com.google.api.services.youtube.model.*;
 
 import java.util.Arrays;
 import java.util.List;
+import java.util.HashSet;
+import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 
 public class OptimizedYouTubeService {
@@ -106,4 +108,41 @@ public class OptimizedYouTubeService {
     public void clearCache() {
         searchCache.clear();
     }
+
+    public List<Playlist> getUserPlaylists() throws Exception {
+        YouTube.Playlists.List request = youtube.playlists().list(Arrays.asList("snippet"));
+        request.setMine(true);
+        request.setMaxResults(50L);
+
+        PlaylistListResponse response = request.execute();
+        return response.getItems();
+    }
+
+    public Set<String> getExistingVideoIds(String playlistId) throws Exception {
+        Set<String> existingVideoIds = new HashSet<>();
+        String nextPageToken = null;
+
+        do {
+            YouTube.PlaylistItems.List request = youtube.playlistItems()
+                    .list(Arrays.asList("snippet"));
+            request.setPlaylistId(playlistId);
+            request.setMaxResults(50L);
+            if (nextPageToken != null) {
+                request.setPageToken(nextPageToken);
+            }
+
+            PlaylistItemListResponse response = request.execute();
+
+            for (PlaylistItem item : response.getItems()) {
+                String videoId = item.getSnippet().getResourceId().getVideoId();
+                existingVideoIds.add(videoId);
+            }
+
+            nextPageToken = response.getNextPageToken();
+        } while (nextPageToken != null);
+
+        System.out.println("🎵 Found " + existingVideoIds.size() + " existing videos in YouTube playlist");
+        return existingVideoIds;
+    }
+
 }

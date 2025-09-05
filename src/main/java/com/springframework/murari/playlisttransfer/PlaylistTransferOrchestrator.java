@@ -1,5 +1,9 @@
 package com.springframework.murari.playlisttransfer;
 
+import java.util.*;
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+import se.michaelthelin.spotify.requests.data.playlists.RemoveItemsFromPlaylistRequest;
 import se.michaelthelin.spotify.SpotifyApi;
 import se.michaelthelin.spotify.SpotifyHttpManager;
 import se.michaelthelin.spotify.requests.authorization.authorization_code.AuthorizationCodeUriRequest;
@@ -27,6 +31,7 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.util.Collections;
+import java.util.List;
 import java.util.Scanner;
 import java.util.concurrent.CountDownLatch;
 
@@ -75,20 +80,18 @@ public class PlaylistTransferOrchestrator {
         System.out.println("\n=== YOUTUBE AUTHENTICATION ===");
         authenticateYouTube();
 
-        // Step 4: Create YouTube playlist
-        System.out.print("Enter title for new YouTube playlist: ");
-        String playlistTitle = scanner.nextLine();
-
+        // Step 4: Select or create YouTube playlist
         OptimizedYouTubeService youtubeService = new OptimizedYouTubeService(youtubeAccessToken);
-        Playlist youtubePlaylist = youtubeService.createPlaylist(playlistTitle, "Transferred from Spotify");
+        String youtubePlaylistId = selectOrCreateYouTubePlaylist(youtubeService);
 
-        // Step 5: Transfer tracks
+        // Step 5: Intelligent transfer (only new songs)
         System.out.println("\n=== TRANSFERRING TRACKS ===");
-        optimizedTransferTracks(spotifyPlaylistId, youtubePlaylist.getId());
+        intelligentTransferTracks(spotifyPlaylistId, youtubePlaylistId);
 
         System.out.println("\n✅ Playlist transfer completed successfully!");
         scanner.close();
     }
+
 
     private void optimizedTransferTracks(String spotifyPlaylistId, String youtubePlaylistId) throws Exception {
         OptimizedYouTubeService youtubeService = new OptimizedYouTubeService(youtubeAccessToken);
@@ -352,6 +355,220 @@ public class PlaylistTransferOrchestrator {
         youtubeLatch.await(); // Wait until authorization is complete
         youtubeServer.stop(1);
     }
+
+    private String selectOrCreateYouTubePlaylist(OptimizedYouTubeService youtubeService) throws Exception {
+        Scanner scanner = new Scanner(System.in);
+
+        System.out.println("\n=== YOUTUBE PLAYLIST SELECTION ===");
+        System.out.println("1. Create new playlist");
+        System.out.println("2. Use existing playlist");
+        System.out.print("Choose option (1 or 2): ");
+
+        int choice = Integer.parseInt(scanner.nextLine());
+
+        if (choice == 1) {
+            // Create new playlist (existing logic)
+            System.out.print("Enter title for new YouTube playlist: ");
+            String playlistTitle = scanner.nextLine();
+            Playlist youtubePlaylist = youtubeService.createPlaylist(playlistTitle, "Transferred from Spotify");
+            return youtubePlaylist.getId();
+        } else {
+            // Select existing playlist
+            return selectExistingYouTubePlaylist(youtubeService);
+        }
+    }
+
+    private String selectExistingYouTubePlaylist(OptimizedYouTubeService youtubeService) throws Exception {
+        List<Playlist> playlists = youtubeService.getUserPlaylists();
+
+        if (playlists.isEmpty()) {
+            System.out.println("No existing playlists found. Creating new one...");
+            System.out.print("Enter title for new YouTube playlist: ");
+            String playlistTitle = new Scanner(System.in).nextLine();
+            Playlist youtubePlaylist = youtubeService.createPlaylist(playlistTitle, "Transferred from Spotify");
+            return youtubePlaylist.getId();
+        }
+
+        System.out.println("Found " + playlists.size() + " existing YouTube playlists:");
+        for (int i = 0; i < playlists.size(); i++) {
+            Playlist playlist = playlists.get(i);
+            System.out.println((i + 1) + ". " + playlist.getSnippet().getTitle());
+        }
+
+        Scanner scanner = new Scanner(System.in);
+        while (true) {
+            System.out.print("Select playlist (1-" + playlists.size() + "): ");
+            try {
+                int choice = Integer.parseInt(scanner.nextLine());
+                if (choice >= 1 && choice <= playlists.size()) {
+                    String selectedId = playlists.get(choice - 1).getId();
+                    System.out.println("Selected: " + playlists.get(choice - 1).getSnippet().getTitle());
+                    return selectedId;
+                }
+            } catch (NumberFormatException e) {
+                System.out.println("Invalid input. Please enter a valid number.");
+            }
+        }
+    }
+
+    private void intelligentTransferTracks(String spotifyPlaylistId, String youtubePlaylistId) throws Exception {
+        OptimizedYouTubeService youtubeService = new OptimizedYouTubeService(youtubeAccessToken);
+
+        // Get existing videos in YouTube playlist
+        Set<String> existingVideoIds = youtubeService.getExistingVideoIds(youtubePlaylistId);
+
+        // Create progress tracker
+        TransferProgress progress = new TransferProgress(spotifyPlaylistId);
+
+        int batchSize = ConfigManager.getBatchSize();
+        int offset = 0;
+        int totalTransferred = 0;
+        int totalSkipped = 0;
+        int totalFailed = 0;
+        boolean hasMoreTracks = true;
+        List<String> transferredSpotifyIds = new ArrayList<>(); // For optional removal
+
+        System.out.println("🚀 Starting intelligent transfer (skipping duplicates)...");
+
+        // Get total tracks
+        GetPlaylistsItemsRequest countRequest = spotifyApi.getPlaylistsItems(spotifyPlaylistId)
+                .limit(1).offset(0).build();
+        int totalTracks = countRequest.execute().getTotal();
+        System.out.println("📊 Total tracks to process: " + totalTracks);
+
+        while (hasMoreTracks) {
+            GetPlaylistsItemsRequest request = spotifyApi.getPlaylistsItems(spotifyPlaylistId)
+                    .limit(batchSize)
+                    .offset(offset)
+                    .build();
+
+            var paging = request.execute();
+            PlaylistTrack[] tracks = paging.getItems();
+
+            if (tracks.length == 0) {
+                hasMoreTracks = false;
+                break;
+            }
+
+            System.out.println("📦 Processing batch: tracks " + (offset + 1) + " to " + (offset + tracks.length) + " of " + totalTracks);
+
+            for (PlaylistTrack playlistTrack : tracks) {
+                if (playlistTrack.getTrack() instanceof Track) {
+                    Track track = (Track) playlistTrack.getTrack();
+                    String trackId = track.getId();
+                    String trackName = track.getName();
+                    String artistName = track.getArtists()[0].getName();
+
+                    // Check if already processed
+                    if (progress.isProcessed(trackId)) {
+                        totalSkipped++;
+                        System.out.println("⏭️  Already processed: " + trackName);
+                        continue;
+                    }
+
+                    String searchQuery = optimizeSearchQuery(trackName, artistName);
+                    String videoId = youtubeService.searchVideoWithCache(searchQuery);
+
+                    if (videoId != null) {
+                        // Check if video already exists in YouTube playlist
+                        if (existingVideoIds.contains(videoId)) {
+                            totalSkipped++;
+                            progress.markProcessed(trackId);
+                            System.out.println("🔄 Already in playlist: " + trackName);
+                            continue;
+                        }
+
+                        // Add to YouTube playlist
+                        try {
+                            youtubeService.addVideoToPlaylist(youtubePlaylistId, videoId);
+                            totalTransferred++;
+                            progress.markProcessed(trackId);
+                            transferredSpotifyIds.add(trackId); // Track for optional removal
+                            existingVideoIds.add(videoId); // Update local cache
+                            System.out.println("✅ " + totalTransferred + "/" + totalTracks + ". Added: " + trackName);
+                        } catch (Exception e) {
+                            if (e.getMessage().contains("quotaExceeded")) {
+                                System.err.println("🚫 YouTube API quota exceeded!");
+                                throw new RuntimeException("API quota exceeded", e);
+                            }
+                            totalFailed++;
+                            System.err.println("❌ Failed to add: " + trackName);
+                        }
+                    } else {
+                        totalFailed++;
+                        progress.markProcessed(trackId);
+                        System.err.println("❌ No video found: " + trackName);
+                    }
+
+                    Thread.sleep(ConfigManager.getRateLimitMs());
+                }
+            }
+
+            offset += batchSize;
+            if (tracks.length < batchSize) {
+                hasMoreTracks = false;
+            }
+
+            System.out.println("📊 Progress: " + totalTransferred + " transferred, " + totalSkipped + " skipped, " + totalFailed + " failed");
+        }
+
+        System.out.println("\n🎉 Intelligent transfer completed!");
+        System.out.println("✅ New songs transferred: " + totalTransferred);
+        System.out.println("⏭️  Already existed/processed: " + totalSkipped);
+        System.out.println("❌ Failed transfers: " + totalFailed);
+
+        // Optional: Remove transferred songs from Spotify
+        if (totalTransferred > 0) {
+            offerSpotifyCleanup(spotifyPlaylistId, transferredSpotifyIds);
+        }
+
+        // Clean up progress file if completed successfully
+        if (totalFailed == 0) {
+            progress.cleanup();
+            System.out.println("🧹 Cleaned up progress tracking file");
+        }
+    }
+
+    private void offerSpotifyCleanup(String playlistId, List<String> transferredSpotifyIds) {
+        if (transferredSpotifyIds.isEmpty()) return;
+
+        Scanner scanner = new Scanner(System.in);
+        System.out.println("\n🗑️  CLEANUP OPTION");
+        System.out.println("Remove " + transferredSpotifyIds.size() + " successfully transferred songs from Spotify playlist?");
+        System.out.print("Enter 'yes' to remove or 'no' to keep: ");
+
+        String response = scanner.nextLine().toLowerCase();
+        if (response.equals("yes") || response.equals("y")) {
+            try {
+                removeFromSpotifyPlaylist(playlistId, transferredSpotifyIds);
+                System.out.println("✅ Removed " + transferredSpotifyIds.size() + " songs from Spotify playlist");
+            } catch (Exception e) {
+                System.err.println("❌ Failed to remove songs from Spotify: " + e.getMessage());
+            }
+        }
+    }
+
+    private void removeFromSpotifyPlaylist(String playlistId, List<String> trackIds) throws Exception {
+        // Convert track IDs to URIs
+        JsonArray tracks = new JsonArray();
+        for (String trackId : trackIds) {
+            JsonObject track = new JsonObject();
+            track.addProperty("uri", "spotify:track:" + trackId);
+            tracks.add(track);
+        }
+
+        JsonObject requestBody = new JsonObject();
+        requestBody.add("tracks", tracks);
+
+        // Use Spotify API to remove tracks
+        RemoveItemsFromPlaylistRequest request = spotifyApi
+                .removeItemsFromPlaylist(playlistId, requestBody.getAsJsonArray("tracks"))
+                .build();
+
+        request.execute();
+    }
+
+
 
     class SpotifyCallbackHandler implements HttpHandler {
         private final CountDownLatch latch;
